@@ -5,7 +5,7 @@ import urllib.error
 import json
 import struct
 from .auth import auth_headers
-from .protocol import encode_command, decode_object, decode_result, ProtocolError, CommandError, AlbumPreempted
+from .protocol import encode_command, decode_object, decode_result, ProtocolError, CommandError, AlbumPreempted, AlbumExited
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -137,7 +137,9 @@ class CommunityAdapter:
                 except (ValueError, AttributeError):
                     code = None
                 if code == "album_preempted":
-                    raise AlbumPreempted("album stopped by device") from exc
+                    raise AlbumPreempted("album preempted by device") from exc
+                if code == "album_stopped":
+                    raise AlbumExited("album exited by device battery timeout") from exc
                 raise
             receipt = reply.get("data")
             expected = "ready" if end == len(image.data) else "receiving"
