@@ -3,13 +3,11 @@ import asyncio
 import secrets
 from .native_album import NativeAlbum
 from .continuous_album import ContinuousAlbum
-from .protocol import ProtocolError, AlbumPreempted
+from .protocol import ProtocolError, AlbumPreempted, AlbumExited
 
 DEDICATED_REQUIRED = {"screen.album.mode.get", "screen.album.mode.start", "screen.album.mode.stop",
                       "screen.album.mode.frame", "screen.media.get"}
 
-class AlbumExited(ProtocolError):
-    """The physical device or another explicit user action ended the view."""
 
 class DedicatedAlbum(NativeAlbum):
     def __init__(self, media):
