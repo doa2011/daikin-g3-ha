@@ -20,6 +20,10 @@ class DedicatedMedia(NativeMedia):
                      album_protocol_version=6, album_mode=dict(self.mode))
         return state
 
+    async def upload(self, image_id, image, *, album_epoch=None):
+        assert album_epoch == self.epoch
+        return await super().upload(image_id, image)
+
     async def command(self, action, params):
         self.events.append((action, params["id"], self.active))
         if action.endswith(".start"):
