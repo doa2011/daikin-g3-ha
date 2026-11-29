@@ -1,0 +1,65 @@
+import unittest
+from daikin_g3.dedicated_album import DedicatedAlbum, DEDICATED_REQUIRED, AlbumExited
+from daikin_g3.native_album import NATIVE_REQUIRED
+from daikin_g3.album_player import select_album_session
+from test_native_album import NativeMedia, photo
+
+class DedicatedMedia(NativeMedia):
+    def __init__(self):
+        super().__init__()
+        self.mode = {"session": 0, "active": False, "image_id": 0}
+        self.epoch = 11
+
+    async def capabilities(self):
+        return NATIVE_REQUIRED | DEDICATED_REQUIRED
+
+    async def status(self):
+        state = await super().status()
+        state.update(dedicated_album_supported=True, native_album_supported=True,
+                     available=True, album_epoch=self.epoch, binary_album_batch_bytes=4096,
+                     album_protocol_version=6, album_mode=dict(self.mode))
+        return state
+
+    async def command(self, action, params):
+        self.events.append((action, params["id"], self.active))
+        if action.endswith(".start"):
+            self.mode.update(session=params["id"], active=True)
+        elif action.endswith(".frame"):
+            self.mode["image_id"] = params["image_id"]
+        elif action.endswith(".stop"):
+            self.mode.update(active=False, image_id=0)
+        else:
+            raise AssertionError(action)
+        return await self.status()
+
+class TestDedicated(unittest.IsolatedAsyncioTestCase):
+    async def test_dedicated_does_not_touch_ordinary_page(self):
+        media = DedicatedMedia()
+        media.page = 2
+        album = await select_album_session(media)
+        self.assertIsInstance(album, DedicatedAlbum)
+        await album.enter()
+        await album.prepare(photo("red"))
+        await album.present(brightness=30, wake=True)
+        old = album.current
+        await album.prepare(photo("blue"))
+        self.assertEqual(media.mode["image_id"], old)
+        await album.present(brightness=30, wake=True)
+        self.assertEqual(media.cancelled, [old])
+        self.assertEqual(media.page, 2)
+        self.assertNotIn("screen.page.set", media.events)
+        await album.close()
+        self.assertFalse(media.mode["active"])
+
+    async def test_manual_exit_does_not_restart(self):
+        media = DedicatedMedia()
+        album = DedicatedAlbum(media)
+        await album.enter()
+        await album.prepare(photo("red"))
+        media.mode["active"] = False
+        with self.assertRaises(AlbumExited):
+            await album.present(brightness=30, wake=True)
+        await album.close()
+        self.assertFalse(media.mode["active"])
+        self.assertEqual(sum(isinstance(e, tuple) and e[0].endswith(".start")
+                             for e in media.events), 1)

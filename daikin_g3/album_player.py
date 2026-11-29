@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from .album import photos
 from .continuous_album import ContinuousAlbum, REQUIRED
 from .native_album import NativeAlbum, NATIVE_REQUIRED
+from .dedicated_album import DedicatedAlbum, DEDICATED_REQUIRED, AlbumExited
 from .protocol import ProtocolError, AlbumPreempted
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +54,15 @@ async def select_album_session(media, *, timeout=15, interval=.5):
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
             state = await media.status()
+            if state.get("dedicated_album_supported") is True and state.get("available") is not False:
+                if not DEDICATED_REQUIRED <= actions:
+                    raise ProtocolError("dedicated album actions incomplete")
+                return DedicatedAlbum(media)
+            if DEDICATED_REQUIRED <= actions and state.get("album_protocol_version", 0) >= 6:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise ProtocolError("dedicated album handshake timed out")
+                await asyncio.sleep(interval)
+                continue
             if state.get("native_album_supported") is True and state.get("available") is not False:
                 _LOGGER.info("G3 album mode: native page six")
                 return NativeAlbum(media)
@@ -159,6 +169,8 @@ class AlbumPlayer:
                     index = (index + self._step) % len(paths)
         except asyncio.CancelledError:
             raise
+        except AlbumExited:
+            self.status = "idle"
         except AlbumPreempted:
             self.status = "stopped_for_ota"
             _LOGGER.info("G3 album stopped by device media handoff")
@@ -170,7 +182,7 @@ class AlbumPlayer:
             # A decoder/protocol failure must release this session's album ID
             # and restore the page when the user has not navigated elsewhere.
             # Keep the session object if cleanup fails so stop_album() can retry.
-            if self._continuous is not None:
+            if self._continuous is not None and not (isinstance(self._continuous, DedicatedAlbum) and self.status == "error" and not self._stop):
                 try:
                     await self._continuous.close()
                     self._continuous = None
