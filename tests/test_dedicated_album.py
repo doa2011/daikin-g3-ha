@@ -1,7 +1,12 @@
 import unittest
+import urllib.error
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from daikin_g3.dedicated_album import DedicatedAlbum, DEDICATED_REQUIRED, AlbumExited
 from daikin_g3.native_album import NATIVE_REQUIRED
 from daikin_g3.album_player import select_album_session
+from daikin_g3.community import CommunityAdapter
+from daikin_g3.protocol import AlbumExited
 from test_native_album import NativeMedia, photo
 
 class DedicatedMedia(NativeMedia):
@@ -35,6 +40,18 @@ class DedicatedMedia(NativeMedia):
         else:
             raise AssertionError(action)
         return await self.status()
+
+class TestAlbumTimeoutTransport(unittest.IsolatedAsyncioTestCase):
+    async def test_album_stopped_http_response_is_a_normal_exit(self):
+        adapter = CommunityAdapter("http://127.0.0.1")
+        error = urllib.error.HTTPError("http://device", 409, "Conflict", {}, None)
+        error.g3_body = '{"code":"album_stopped"}'
+        image = SimpleNamespace(data=b"x", crc32=1, width=1, height=1)
+        with patch("daikin_g3.community.asyncio.to_thread",
+                   new=AsyncMock(side_effect=error)):
+            with self.assertRaises(AlbumExited):
+                await adapter.upload_album_batches(7, image, 11, 512)
+
 
 class TestDedicated(unittest.IsolatedAsyncioTestCase):
     async def test_dedicated_does_not_touch_ordinary_page(self):
