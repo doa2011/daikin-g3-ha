@@ -61,12 +61,13 @@ class TestDedicated(unittest.IsolatedAsyncioTestCase):
         await album.enter()
         await album.prepare(photo("red"))
         await album.present(brightness=30, wake=True)
+        current = album.current
         media.mode["active"] = False  # MCU publishes inactive after battery timeout.
         with self.assertRaises(AlbumExited):
             await album.check_ownership()
         await album.close()
         self.assertFalse(media.mode["active"])
-        self.assertIn(album.current, media.cancelled) if album.current else None
+        self.assertIn(current, media.cancelled)
 
     async def test_manual_exit_does_not_restart(self):
         media = DedicatedMedia()
