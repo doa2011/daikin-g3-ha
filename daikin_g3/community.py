@@ -125,22 +125,32 @@ class CommunityAdapter:
             end = offset + len(chunk)
             header = struct.pack("<IIIHHII", image_id, len(image.data), image.crc32,
                                  image.width, image.height, offset, epoch)
-            try:
-                reply = decode_object(await asyncio.to_thread(
-                    self._request, "/api/v1/screen/media/jpeg/batch",
-                    header+chunk, content_type="application/octet-stream",
-                    timeout=max(self.timeout, 45)))
-            except urllib.error.HTTPError as exc:
-                exc.g3_action = "screen.media.jpeg.batch"
+            for attempt in range(8):
                 try:
-                    code = json.loads(getattr(exc, "g3_body", "")).get("code")
-                except (ValueError, AttributeError):
-                    code = None
-                if code == "album_preempted":
-                    raise AlbumPreempted("album preempted by device") from exc
-                if code == "album_stopped":
-                    raise AlbumExited("album exited by device battery timeout") from exc
-                raise
+                    reply = decode_object(await asyncio.to_thread(
+                        self._request, "/api/v1/screen/media/jpeg/batch",
+                        header+chunk, content_type="application/octet-stream",
+                        timeout=max(self.timeout, 45)))
+                    break
+                except urllib.error.HTTPError as exc:
+                    exc.g3_action = "screen.media.jpeg.batch"
+                    try:
+                        error = json.loads(getattr(exc, "g3_body", ""))
+                        code = error.get("code") if isinstance(error, dict) else None
+                    except (ValueError, AttributeError):
+                        code = None
+                    if code == "album_preempted":
+                        raise AlbumPreempted("album preempted by device") from exc
+                    if code == "album_stopped":
+                        raise AlbumExited("album exited by device battery timeout") from exc
+                    # The ESP32 returns this exact code before consuming the
+                    # HTTP body when the transport gate is held by baud
+                    # negotiation or another short-lived owner. Retrying the
+                    # same offset is safe because no batch bytes were accepted.
+                    if code == "busy" and attempt < 7:
+                        await asyncio.sleep(min(.1 * (attempt + 1), .8))
+                        continue
+                    raise
             receipt = reply.get("data")
             expected = "ready" if end == len(image.data) else "receiving"
             if (reply.get("code") != "ok" or not isinstance(receipt, dict) or

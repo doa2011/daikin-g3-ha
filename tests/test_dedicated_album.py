@@ -1,5 +1,6 @@
 import unittest
 import urllib.error
+import msgpack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from daikin_g3.dedicated_album import DedicatedAlbum, DEDICATED_REQUIRED, AlbumExited
@@ -54,6 +55,18 @@ class DedicatedMedia(NativeMedia):
         return await self.status()
 
 class TestAlbumTimeoutTransport(unittest.IsolatedAsyncioTestCase):
+    async def test_busy_before_batch_acceptance_retries_same_offset(self):
+        adapter = CommunityAdapter("http://127.0.0.1")
+        busy = urllib.error.HTTPError("http://device", 503, "Busy", {}, __import__("io").BytesIO(b'{"code":"busy"}'))
+        receipt = msgpack.packb({"code":"ok","data":{"id":7,"total":1,"crc32":1,
+            "offset":1,"album_epoch":11,"state":"ready"}}, use_bin_type=True)
+        image = SimpleNamespace(data=b"x", crc32=1, width=1, height=1)
+        with patch("daikin_g3.community.asyncio.to_thread",
+                   new=AsyncMock(side_effect=[busy, receipt])) as request:
+            result = await adapter.upload_album_batches(7, image, 11, 512)
+        self.assertEqual(result["state"], "ready")
+        self.assertEqual(request.await_count, 2)
+
     async def test_album_stopped_http_response_is_a_normal_exit(self):
         adapter = CommunityAdapter("http://127.0.0.1")
         error = urllib.error.HTTPError("http://device", 409, "Conflict", {}, None)
