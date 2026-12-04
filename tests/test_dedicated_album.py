@@ -22,7 +22,7 @@ class DedicatedMedia(NativeMedia):
         if action == "screen.link.get":
             state = self.link_states.pop(0) if self.link_states else {
                 "available": True, "state": "ready", "negotiation_phase": 0,
-                "actual_rate": 921600, "rate": 921600,
+                "actual_rate": 921600, "rate": 921600, "album_rate_ready": True,
             }
             self.link_events.append(state["state"])
             return {"code": "ok", "data": state}
@@ -83,14 +83,29 @@ class TestDedicated(unittest.IsolatedAsyncioTestCase):
     async def test_first_image_waits_for_uart_negotiation(self):
         media = DedicatedMedia()
         media.link_states = [
-            {"available": False, "state": "negotiating", "negotiation_phase": 2},
-            {"available": True, "state": "ready", "negotiation_phase": 0},
+            {"available": False, "state": "negotiating", "negotiation_phase": 2,
+             "actual_rate": 115200, "album_rate_ready": False},
+            {"available": True, "state": "ready", "negotiation_phase": 0,
+             "actual_rate": 921600, "album_rate_ready": True},
         ]
         album = DedicatedAlbum(media)
         await album.enter()
         await album.prepare(photo("red"))
         self.assertEqual(media.link_events[:2], ["negotiating", "ready"])
         self.assertTrue(any(isinstance(event, tuple) and event[0] == "upload" for event in media.events))
+        await album.close()
+
+    async def test_ready_at_base_baud_is_not_enough_until_album_fallback_is_confirmed(self):
+        media = DedicatedMedia()
+        media.link_states = [
+            {"available": True, "state": "ready", "negotiation_phase": 0,
+             "actual_rate": 115200, "album_rate_ready": False},
+            {"available": True, "state": "ready", "negotiation_phase": 0,
+             "actual_rate": 115200, "album_rate_ready": True},
+        ]
+        album = DedicatedAlbum(media)
+        await album.enter()
+        self.assertEqual(media.link_events[:2], ["ready", "ready"])
         await album.close()
 
     async def test_each_image_waits_for_a_later_uart_renegotiation(self):
@@ -100,8 +115,10 @@ class TestDedicated(unittest.IsolatedAsyncioTestCase):
         await album.prepare(photo("red"))
         await album.present(brightness=30, wake=True)
         media.link_states = [
-            {"available": False, "state": "negotiating", "negotiation_phase": 1},
-            {"available": True, "state": "ready", "negotiation_phase": 0},
+            {"available": False, "state": "negotiating", "negotiation_phase": 1,
+             "actual_rate": 115200, "album_rate_ready": False},
+            {"available": True, "state": "ready", "negotiation_phase": 0,
+             "actual_rate": 460800, "album_rate_ready": True},
         ]
         before = len(media.link_events)
         await album.prepare(photo("blue"))

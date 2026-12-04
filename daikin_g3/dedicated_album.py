@@ -39,9 +39,12 @@ class DedicatedAlbum(NativeAlbum):
                 self._check_epoch(state)
             receipt = await self.media.adapter.call("screen.link.get", {})
             link = receipt.get("data", {}) if isinstance(receipt, dict) else {}
+            actual_rate = link.get("actual_rate")
             if (receipt.get("code") == "ok" and link.get("available") is True
                     and link.get("state") == "ready"
-                    and link.get("negotiation_phase", 0) == 0):
+                    and link.get("negotiation_phase", 0) == 0
+                    and link.get("album_rate_ready") is True
+                    and actual_rate in (921600, 460800, 230400, 115200)):
                 return link
             if asyncio.get_running_loop().time() >= deadline:
                 raise ProtocolError("screen UART link negotiation did not become ready")
