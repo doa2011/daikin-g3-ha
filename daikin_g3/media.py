@@ -12,6 +12,19 @@ class Media:
     async def status(self):
         return (await self.adapter.call("screen.media.get",{}))["data"]
 
+    async def wait_link_ready(self, timeout=30):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            receipt = await self.adapter.call("screen.link.get", {})
+            link = receipt.get("data", {}) if isinstance(receipt, dict) else {}
+            if (receipt.get("code") == "ok" and link.get("available") is True
+                    and link.get("state") == "ready"
+                    and link.get("negotiation_phase", 0) == 0):
+                return link
+            if asyncio.get_running_loop().time() >= deadline:
+                raise ProtocolError("screen UART link negotiation did not become ready")
+            await asyncio.sleep(.1)
+
     async def command(self, action, params):
         receipt=await self.adapter.call(action,params)
         data=receipt.get("data",{})
@@ -43,6 +56,11 @@ class Media:
             actions=await self.adapter.capabilities()
             if not {"screen.media.get","screen.media.begin","screen.media.chunk","screen.media.commit"}<=actions:
                 raise ProtocolError("media upload unsupported")
+            # Image conversion happens before Media.upload. Recheck the UART
+            # link here, immediately before the device availability preflight
+            # and binary batch transfer, not only when album mode was started.
+            if album_epoch is not None:
+                await self.wait_link_ready()
             state=await self.status()
             if state.get("ota_preparing") is True or (album_epoch is not None and
                     state.get("album_epoch") != album_epoch):

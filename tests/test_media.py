@@ -18,9 +18,17 @@ class Fake:
         self.images=[]
         self.data=b""
         self.reject=False
+        self.link_states=[]
+        self.link_events=[]
+        self.batch_calls=[]
     async def capabilities(self):
-        return {"screen.media."+x for x in ("get","begin","chunk","commit","cancel")}
+        return {"screen.media."+x for x in ("get","begin","chunk","commit","cancel")} | {"screen.link.get"}
     async def call(self,action,params):
+        if action=="screen.link.get":
+            state=self.link_states.pop(0) if self.link_states else {
+                "available":True,"state":"ready","negotiation_phase":0}
+            self.link_events.append(state["state"])
+            return {"code":"ok","data":state}
         if action=="screen.media.get":
             return {"data":{"available":True,"request":{"sequence":self.seq,"id":self.id,"state":self.phase,"result":0},"images":self.images}}
         self.calls.append((action,params))
@@ -61,6 +69,26 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         f=Fake()
         await Media(f).cancel(7)
         self.assertEqual(f.calls[0],("screen.media.cancel",{"id":7}))
+
+class AlbumLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_album_upload_waits_for_uart_after_image_preparation(self):
+        f=Fake()
+        f.link_states=[
+            {"available":False,"state":"negotiating","negotiation_phase":2},
+            {"available":True,"state":"ready","negotiation_phase":0},
+        ]
+        async def status_call(action,params):
+            reply=await Fake.call(f,action,params)
+            if action=="screen.media.get":
+                reply["data"].update(album_epoch=11,binary_album_batch_bytes=4096,
+                                     ota_preparing=False)
+            return reply
+        f.call=status_call
+        result=await Media(f).upload(7,image(),album_epoch=11)
+        self.assertEqual(result["state"],"ready")
+        self.assertEqual(f.link_events,["negotiating","ready"])
+        self.assertEqual(f.batch_calls,[(7,11,4096)])
+
 
 class BinaryFake(Fake):
     def __init__(self):
