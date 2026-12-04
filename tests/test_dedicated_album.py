@@ -76,7 +76,7 @@ class TestDedicated(unittest.IsolatedAsyncioTestCase):
         await album.enter()
         await album.prepare(photo("red"))
         self.assertEqual(media.link_events[:2], ["negotiating", "ready"])
-        self.assertIn("upload", media.events)
+        self.assertTrue(any(isinstance(event, tuple) and event[0] == "upload" for event in media.events))
         await album.close()
 
     async def test_each_image_waits_for_a_later_uart_renegotiation(self):
