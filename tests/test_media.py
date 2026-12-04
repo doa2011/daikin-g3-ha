@@ -41,6 +41,10 @@ class Fake:
         if action.endswith("commit"):
             self.images=[{"id":self.id,"state":"ready","offset":len(self.data),"total":len(self.data),"crc32":zlib.crc32(self.data)&0xffffffff}]
         return {"code":"accepted","data":{"request":self.seq,"id":self.id}}
+    async def upload_album_batches(self,ident,prepared,epoch,batch_bytes):
+        self.batch_calls.append((ident,epoch,batch_bytes))
+        return {"id":ident,"state":"ready","total":len(prepared.data),
+                "offset":len(prepared.data),"crc32":prepared.crc32}
     def assert_offset(self,params):
         assert params["offset"]==len(self.data)
 
