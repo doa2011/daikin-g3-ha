@@ -58,6 +58,7 @@ class TestAlbumTimeoutTransport(unittest.IsolatedAsyncioTestCase):
     async def test_busy_before_batch_acceptance_retries_same_offset(self):
         adapter = CommunityAdapter("http://127.0.0.1")
         busy = urllib.error.HTTPError("http://device", 503, "Busy", {}, __import__("io").BytesIO(b'{"code":"busy"}'))
+        busy.g3_body = '{"code":"busy"}'
         receipt = msgpack.packb({"code":"ok","data":{"id":7,"total":1,"crc32":1,
             "offset":1,"album_epoch":11,"state":"ready"}}, use_bin_type=True)
         image = SimpleNamespace(data=b"x", crc32=1, width=1, height=1)
