@@ -14,6 +14,18 @@ class DedicatedMedia(NativeMedia):
         super().__init__()
         self.mode = {"session": 0, "active": False, "image_id": 0}
         self.epoch = 11
+        self.link_states = []
+        self.link_events = []
+
+    async def call(self, action, params):
+        if action == "screen.link.get":
+            state = self.link_states.pop(0) if self.link_states else {
+                "available": True, "state": "ready", "negotiation_phase": 0,
+                "actual_rate": 921600, "rate": 921600,
+            }
+            self.link_events.append(state["state"])
+            return {"code": "ok", "data": state}
+        return await super().call(action, params)
 
     async def capabilities(self):
         return NATIVE_REQUIRED | DEDICATED_REQUIRED
@@ -54,6 +66,34 @@ class TestAlbumTimeoutTransport(unittest.IsolatedAsyncioTestCase):
 
 
 class TestDedicated(unittest.IsolatedAsyncioTestCase):
+    async def test_first_image_waits_for_uart_negotiation(self):
+        media = DedicatedMedia()
+        media.link_states = [
+            {"available": False, "state": "negotiating", "negotiation_phase": 2},
+            {"available": True, "state": "ready", "negotiation_phase": 0},
+        ]
+        album = DedicatedAlbum(media)
+        await album.enter()
+        await album.prepare(photo("red"))
+        self.assertEqual(media.link_events[:2], ["negotiating", "ready"])
+        self.assertIn("upload", media.events)
+        await album.close()
+
+    async def test_each_image_waits_for_a_later_uart_renegotiation(self):
+        media = DedicatedMedia()
+        album = DedicatedAlbum(media)
+        await album.enter()
+        await album.prepare(photo("red"))
+        await album.present(brightness=30, wake=True)
+        media.link_states = [
+            {"available": False, "state": "negotiating", "negotiation_phase": 1},
+            {"available": True, "state": "ready", "negotiation_phase": 0},
+        ]
+        before = len(media.link_events)
+        await album.prepare(photo("blue"))
+        self.assertEqual(media.link_events[before:before+2], ["negotiating", "ready"])
+        await album.close()
+
     async def test_dedicated_does_not_touch_ordinary_page(self):
         media = DedicatedMedia()
         media.page = 2

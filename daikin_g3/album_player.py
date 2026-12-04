@@ -96,6 +96,12 @@ class AlbumPlayer:
     def running(self):
         return self._task is not None and not self._task.done()
 
+    @property
+    def active(self):
+        # A dedicated MCU session can outlive a failed HA worker until cleanup
+        # succeeds. Keep the HA switch on so the user can explicitly retry stop.
+        return self.running or self._continuous is not None
+
     async def refresh(self):
         try:
             self.count = len(await asyncio.to_thread(self.scan, self.settings["directory"]))
@@ -182,7 +188,7 @@ class AlbumPlayer:
             # A decoder/protocol failure must release this session's album ID
             # and restore the page when the user has not navigated elsewhere.
             # Keep the session object if cleanup fails so stop_album() can retry.
-            if self._continuous is not None and not (isinstance(self._continuous, DedicatedAlbum) and self.status == "error" and not self._stop):
+            if self._continuous is not None:
                 try:
                     await self._continuous.close()
                     self._continuous = None

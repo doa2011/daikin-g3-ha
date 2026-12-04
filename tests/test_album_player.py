@@ -50,6 +50,13 @@ class TestPlayer(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(player.stop_album(), 2)
             self.assertFalse(player.running)
             self.assertEqual(player.status, "idle")
+    async def test_active_includes_session_retained_for_cleanup(self):
+        player = AlbumPlayer(FakeAlbum())
+        self.assertFalse(player.active)
+        player._continuous = object()
+        self.assertFalse(player.running)
+        self.assertTrue(player.active)
+
     async def test_empty_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             player = AlbumPlayer(FakeAlbum())

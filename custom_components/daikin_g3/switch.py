@@ -9,7 +9,7 @@ class AlbumSwitch(AlbumEntity, SwitchEntity):
         self.init_album(c, "g3_album_shuffle" if shuffle else "g3_album", "随机播放" if shuffle else "电子相册")
     @property
     def is_on(self):
-        return self.player.settings["shuffle"] if self.shuffle else self.player.running
+        return self.player.settings["shuffle"] if self.shuffle else self.player.active
     async def async_turn_on(self, **kwargs):
         if self.shuffle:
             self.controller.set_setting("shuffle", True)
