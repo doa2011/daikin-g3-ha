@@ -90,6 +90,7 @@ class AlbumPlayer:
         self._task, self._stop = None, False
         self._interrupt, self._lock = asyncio.Event(), asyncio.Lock()
         self._step = 1
+        self._device_exited = False
         self._continuous = None
 
     @property
@@ -100,7 +101,7 @@ class AlbumPlayer:
     def active(self):
         # A dedicated MCU session can outlive a failed HA worker until cleanup
         # succeeds. Keep the HA switch on so the user can explicitly retry stop.
-        return self.running or self._continuous is not None
+        return not self._device_exited and (self.running or self._continuous is not None)
 
     async def refresh(self):
         try:
@@ -129,6 +130,7 @@ class AlbumPlayer:
             self.settings.update(directory=directory, shuffle=shuffle, **settings)
             self.count, self._stop, self.last_error = len(paths), False, None
             self.status = "loading"
+            self._device_exited = False
             self._task = asyncio.create_task(self._run(paths), name="g3-album-player")
             self.changed()
             return {"state": "running"}
@@ -176,7 +178,9 @@ class AlbumPlayer:
         except asyncio.CancelledError:
             raise
         except AlbumExited:
+            self._device_exited = True
             self.status = "idle"
+            self.changed()
         except AlbumPreempted:
             self.status = "stopped_for_ota"
             _LOGGER.info("G3 album stopped by device media handoff")
@@ -193,6 +197,13 @@ class AlbumPlayer:
                     await self._continuous.close()
                     self._continuous = None
                 except Exception as cleanup_exc:
+                    if isinstance(self._continuous, DedicatedAlbum) and not self._device_exited:
+                        try:
+                            await self._continuous.check_ownership()
+                        except AlbumExited:
+                            self._device_exited = True
+                        except Exception:
+                            _LOGGER.debug("Cannot confirm G3 album exit", exc_info=True)
                     detail = _error_summary(cleanup_exc)
                     self.last_error = ((self.last_error + "; cleanup: ") if self.last_error else "cleanup: ") + detail
                     self.last_error = self.last_error[:200]
@@ -242,7 +253,8 @@ class AlbumPlayer:
             if not self._interrupt.is_set() and step == 1:
                 remaining = deadline - asyncio.get_running_loop().time()
                 while remaining > 0 and not self._interrupt.is_set():
-                    watch = isinstance(session, NativeAlbum) and session.album_epoch is not None
+                    watch = isinstance(session, DedicatedAlbum) or (
+                        isinstance(session, NativeAlbum) and session.album_epoch is not None)
                     try:
                         await asyncio.wait_for(self._interrupt.wait(), min(remaining,2) if watch else remaining)
                     except asyncio.TimeoutError:
