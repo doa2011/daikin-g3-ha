@@ -74,3 +74,28 @@ class TestPlayer(unittest.IsolatedAsyncioTestCase):
             self.assertIn("HTTP 404 Not Found", player.last_error)
             self.assertIn("action=screen.media.begin", player.last_error)
             self.assertIn("unsupported_action", player.last_error)
+
+class DeviceExitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exit_without_epoch_even_if_cleanup_fails(self):
+        from unittest.mock import AsyncMock, patch
+        from daikin_g3.dedicated_album import DedicatedAlbum, AlbumExited
+        session = DedicatedAlbum(type("Media", (), {"adapter": None})())
+        session.enter = AsyncMock()
+        session.prepare = AsyncMock()
+        session.present = AsyncMock(return_value=b"image")
+        session.check_ownership = AsyncMock(side_effect=AlbumExited("exit"))
+        states = []
+        player = AlbumPlayer(type("Album", (), {"media": object()})(),
+                             changed=lambda: states.append(player.active))
+        async def close():
+            states.append(player.active)
+            raise OSError("cleanup unavailable")
+        session.close = close
+        player.settings["seconds"] = 60
+        with patch("daikin_g3.album_player.select_album_session", return_value=session), \
+             patch("daikin_g3.album_player.read_photo", return_value=b"image"):
+            player._task = asyncio.create_task(player._run(["photo"]))
+            await asyncio.wait_for(player._task, 5)
+        session.check_ownership.assert_awaited_once()
+        self.assertEqual(states[-3:], [False, False, False])
+        self.assertIs(player._continuous, session)
