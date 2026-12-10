@@ -4,6 +4,12 @@ import uuid
 class ProtocolError(Exception):
     pass
 
+class AlbumPreempted(ProtocolError):
+    """The device invalidated the album session for a higher-priority operation."""
+
+class AlbumExited(ProtocolError):
+    """The device ended the dedicated album session (for example battery timeout)."""
+
 class CommandError(ProtocolError):
     def __init__(self, code):
         self.code = code

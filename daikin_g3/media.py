@@ -2,7 +2,7 @@
 import asyncio
 import base64
 import zlib
-from .protocol import ProtocolError
+from .protocol import ProtocolError, AlbumPreempted
 
 class Media:
     def __init__(self, adapter):
@@ -11,6 +11,19 @@ class Media:
 
     async def status(self):
         return (await self.adapter.call("screen.media.get",{}))["data"]
+
+    async def wait_link_ready(self, timeout=30):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            receipt = await self.adapter.call("screen.link.get", {})
+            link = receipt.get("data", {}) if isinstance(receipt, dict) else {}
+            if (receipt.get("code") == "ok" and link.get("available") is True
+                    and link.get("state") == "ready"
+                    and link.get("negotiation_phase", 0) == 0):
+                return link
+            if asyncio.get_running_loop().time() >= deadline:
+                raise ProtocolError("screen UART link negotiation did not become ready")
+            await asyncio.sleep(.1)
 
     async def command(self, action, params):
         receipt=await self.adapter.call(action,params)
@@ -33,7 +46,7 @@ class Media:
                 await asyncio.sleep(.05)
         return await asyncio.wait_for(poll(),8)
 
-    async def upload(self, image_id, image):
+    async def upload(self, image_id, image, *, album_epoch=None):
         if type(image_id) is not int or not 0<image_id<=0xffffffff:
             raise ValueError("invalid image ID")
         data=image.data
@@ -43,11 +56,31 @@ class Media:
             actions=await self.adapter.capabilities()
             if not {"screen.media.get","screen.media.begin","screen.media.chunk","screen.media.commit"}<=actions:
                 raise ProtocolError("media upload unsupported")
+            # Image conversion happens before Media.upload. Recheck the UART
+            # link here, immediately before the device availability preflight
+            # and binary batch transfer, not only when album mode was started.
+            if album_epoch is not None:
+                await self.wait_link_ready()
             state=await self.status()
+            if state.get("ota_preparing") is True or (album_epoch is not None and
+                    state.get("album_epoch") != album_epoch):
+                raise AlbumPreempted("album stopped by device")
             if not state.get("available"):
                 raise ProtocolError("media unavailable")
             if any(x.get("id")==image_id for x in state.get("images",[])):
                 raise ProtocolError("image ID already exists")
+            if album_epoch is not None:
+                batch_bytes = state.get("binary_album_batch_bytes")
+                if not callable(getattr(self.adapter, "upload_album_batches", None)):
+                    raise ProtocolError("album batch transport unavailable")
+                return await self.adapter.upload_album_batches(image_id,image,album_epoch,batch_bytes)
+            if state.get("binary_upload_supported") is True and callable(getattr(self.adapter, "upload_jpeg", None)):
+                entry = await self.adapter.upload_jpeg(image_id, image)
+                if (entry.get("id"), entry.get("state"), entry.get("total"),
+                        entry.get("offset"), entry.get("crc32")) != (
+                        image_id, "ready", len(data), len(data), image.crc32):
+                    raise ProtocolError("binary image integrity mismatch")
+                return entry
             await self.command("screen.media.begin",{"id":image_id,"total":len(data),"crc32":image.crc32,"width":image.width,"height":image.height})
             for offset in range(0,len(data),512):
                 await self.command("screen.media.chunk",{"id":image_id,"offset":offset,"bytes":base64.b64encode(data[offset:offset+512]).decode("ascii")})
