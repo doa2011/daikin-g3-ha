@@ -1,0 +1,119 @@
+name: CI artifact housekeeping
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview cleanup without deleting
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-artifact-housekeeping
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      MAX_TEMP_BYTES: '100000000'
+    steps:
+      - name: Prune completed temporary CI artifacts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.request
+
+          owner, repo = os.environ['GITHUB_REPOSITORY'].split('/', 1)
+          base = f"https://api.github.com/repos/{owner}/{repo}"
+          dry = os.environ.get('DRY_RUN', '').lower() == 'true'
+          cap = int(os.environ['MAX_TEMP_BYTES'])
+          headers = {
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          }
+          # User-approved pinned artifacts, including the current G3 OTA deployment.
+          pinned = {17010068312, 17008777937, 17010171236, 15985598356, 17310933372, 16692525069}
+          temporary = re.compile(r'(^|[-_.])(logs?|reports?|diagnostics?|evidence|test-results?|coverage|verified-frontend|smoke|scratch|temp|temporary|ci)([-_.]|$)', re.I)
+          deliverable = re.compile(r'firmware|\.apk|\.bin|\.img|\.iso|signed|release|installer|sysupgrade|webhtv|immortalwrt|ota|github-pages', re.I)
+
+          def request(path, method='GET'):
+              req = urllib.request.Request(base + path, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=45) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else None
+
+          def pages(path, key=None):
+              out = []
+              for page in range(1, 101):
+                  obj = request(f'{path}{"&" if "?" in path else "?"}per_page=100&page={page}')
+                  chunk = obj[key] if key else obj
+                  out += chunk
+                  if len(chunk) < 100:
+                      return out
+              raise RuntimeError('Inventory pagination limit reached; nothing deleted')
+
+          def ts(value):
+              return dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+          now = dt.datetime.now(dt.timezone.utc)
+          artifacts = [a for a in pages('/actions/artifacts', 'artifacts') if not a.get('expired')]
+          # Releases with a build-specific run ID in their tag are verifiable publication evidence.
+          releases = pages('/releases')
+          published = {int(i) for r in releases if not r.get('draft') and r.get('published_at') and r.get('assets')
+                       for i in re.findall(r'(?<!\d)\d{9,}(?!\d)', r.get('tag_name', ''))}
+          latest = {}
+          for a in sorted(artifacts, key=lambda a: (a['created_at'], a['id'])):
+              latest[a['name']] = a['id']
+          total = sum(a['size_in_bytes'] for a in artifacts)
+          count = 0
+          statuses = {}
+          for a in sorted(artifacts, key=lambda a: (a['created_at'], a['id'])):
+              rid = (a.get('workflow_run') or {}).get('id')
+              if not rid or a['id'] in pinned:
+                  continue
+              # Unique and latest unpublished deliverables are protected. Old repeated
+              # artifacts, explicit temporary output, or confirmed released builds may be pruned.
+              is_temp = bool(temporary.search(a['name'])) and not deliverable.search(a['name'])
+              safe = is_temp or rid in published or (latest[a['name']] != a['id'] and not deliverable.search(a['name']))
+              if not safe:
+                  continue
+              age = (now - ts(a['created_at'])).total_seconds()
+              if age < 7200 or (age < 86400 and total <= cap):
+                  continue
+              if rid not in statuses:
+                  statuses[rid] = request(f'/actions/runs/{rid}').get('status')
+              if statuses[rid] != 'completed':
+                  continue
+              print(f"{'Would delete' if dry else 'Deleting'} {a['name']} ({a['id']}) {a['size_in_bytes']} bytes", flush=True)
+              if not dry:
+                  try:
+                      request(f"/actions/artifacts/{a['id']}", method='DELETE')
+                  except urllib.error.HTTPError as e:
+                      if e.code != 404:
+                          raise
+                  time.sleep(1.1)
+              total -= a['size_in_bytes']
+              count += 1
+              if count >= 300:
+                  break
+          print(f"Processed {count}; remaining {total / 1e6:.1f} MB; target {cap / 1e6:.1f} MB; dry_run={dry}")
+          if total > cap:
+              print("::warning::Protected or recent artifacts exceed the temporary storage target; no unsafe deletion attempted.")
+          PY
